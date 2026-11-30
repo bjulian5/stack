@@ -40,14 +40,21 @@ func classifyNative(desired []desiredNativePR, remote *gh.NativeStack, details m
 		}
 		return NativePlan{Action: NativeNoop}
 	}
+	// GitHub keeps merged PRs in a native stack, so only the open members are
+	// compared against the local stack.
+	remoteNumbers := make([]int, 0, len(remote.PullRequests))
+	for _, pr := range remote.PullRequests {
+		if !details[pr.Number].Merged {
+			remoteNumbers = append(remoteNumbers, pr.Number)
+		}
+	}
 	if len(desired) == 1 {
+		if len(remoteNumbers) < len(remote.PullRequests) && slices.Equal(remoteNumbers, []int{desired[0].Number}) {
+			return NativePlan{Action: NativeNoop, Stack: remote}
+		}
 		return NativePlan{Action: NativeDissolve, Stack: remote}
 	}
 
-	remoteNumbers := make([]int, len(remote.PullRequests))
-	for i, pr := range remote.PullRequests {
-		remoteNumbers[i] = pr.Number
-	}
 	desiredNumbers := make([]int, len(desired))
 	prefixBasesMatch := remote.Base.Ref == desired[0].Base
 	for i, pr := range desired {
@@ -68,7 +75,7 @@ func classifyNative(desired []desiredNativePR, remote *gh.NativeStack, details m
 }
 
 func (c *Client) ReconcileNative(ctx context.Context, stackCtx *StackContext, dryRun bool) (NativePlan, error) {
-	desired := make([]desiredNativePR, 0, len(stackCtx.AllChanges))
+	desired := make([]desiredNativePR, 0, len(stackCtx.ActiveChanges))
 	known := make(map[int]bool)
 	prData, err := c.LoadPRs(stackCtx.StackName)
 	if err != nil {
@@ -80,11 +87,16 @@ func (c *Client) ReconcileNative(ctx context.Context, stackCtx *StackContext, dr
 		}
 	}
 	for _, change := range stackCtx.AllChanges {
-		if change.PR == nil || change.PR.PRNumber == 0 {
-			continue
+		if change.PR != nil && change.PR.PRNumber > 0 {
+			known[change.PR.PRNumber] = true
 		}
-		desired = append(desired, desiredNativePR{Number: change.PR.PRNumber, Base: change.DesiredBase})
-		known[change.PR.PRNumber] = true
+	}
+	// Merged changes stay out of the desired stack: GitHub may still list them
+	// in an old, closed native stack that can no longer be extended.
+	for _, change := range stackCtx.ActiveChanges {
+		if change.PR != nil && change.PR.PRNumber > 0 {
+			desired = append(desired, desiredNativePR{Number: change.PR.PRNumber, Base: change.DesiredBase})
+		}
 	}
 	if len(desired) == 0 {
 		return NativePlan{Action: NativeNoop}, nil
@@ -97,7 +109,9 @@ func (c *Client) ReconcileNative(ctx context.Context, stackCtx *StackContext, dr
 			return NativePlan{}, fmt.Errorf("discover GitHub-native stack for PR #%d: %w", pr.Number, err)
 		}
 		for _, native := range stacks {
-			stackByNumber[native.Number] = native
+			if native.Open {
+				stackByNumber[native.Number] = native
+			}
 		}
 	}
 	if len(stackByNumber) > 1 {
@@ -201,7 +215,7 @@ func (c *Client) ReconcileNative(ctx context.Context, stackCtx *StackContext, dr
 }
 
 func findChangeByPR(stackCtx *StackContext, number int) *model.Change {
-	for _, change := range stackCtx.AllChanges {
+	for _, change := range stackCtx.ActiveChanges {
 		if change.PR != nil && change.PR.PRNumber == number {
 			return change
 		}

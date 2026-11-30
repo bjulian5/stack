@@ -93,6 +93,7 @@ func APIStatus(err error) int {
 
 type NativeStack struct {
 	Number       int             `json:"number"`
+	Open         bool            `json:"open"`
 	Base         NativeStackBase `json:"base"`
 	PullRequests []NativeStackPR `json:"pull_requests"`
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -69,7 +70,7 @@ func TestReconcileNative(t *testing.T) {
 			name:    "rejects locked recreation",
 			changes: nativeChanges(1, 2),
 			setup: func(m *gh.MockGithubClient) {
-				remote := gh.NativeStack{Number: 9, Base: gh.NativeStackBase{Ref: "main"}, PullRequests: []gh.NativeStackPR{{Number: 2}, {Number: 1}}}
+				remote := gh.NativeStack{Number: 9, Open: true, Base: gh.NativeStackBase{Ref: "main"}, PullRequests: []gh.NativeStackPR{{Number: 2}, {Number: 1}}}
 				m.On("FindStacks", mock.Anything, "owner", "repo", 1).Return([]gh.NativeStack{remote}, nil)
 				m.On("FindStacks", mock.Anything, "owner", "repo", 2).Return([]gh.NativeStack{remote}, nil)
 				m.On("GetPRDetails", mock.Anything, "owner", "repo", []int{1, 2}).Return(map[int]gh.PRDetails{1: {Number: 1, State: "OPEN", BaseRef: "main"}, 2: {Number: 2, State: "OPEN", BaseRef: "branch-1", Queued: true}}, gh.RepoMergeConfig{}, nil)
@@ -80,12 +81,45 @@ func TestReconcileNative(t *testing.T) {
 			name:    "stops after partial unstack",
 			changes: nativeChanges(1),
 			setup: func(m *gh.MockGithubClient) {
-				remote := gh.NativeStack{Number: 9, Base: gh.NativeStackBase{Ref: "main"}, PullRequests: []gh.NativeStackPR{{Number: 1}}}
+				remote := gh.NativeStack{Number: 9, Open: true, Base: gh.NativeStackBase{Ref: "main"}, PullRequests: []gh.NativeStackPR{{Number: 1}}}
 				m.On("FindStacks", mock.Anything, "owner", "repo", 1).Return([]gh.NativeStack{remote}, nil)
 				m.On("GetPRDetails", mock.Anything, "owner", "repo", []int{1}).Return(map[int]gh.PRDetails{1: {Number: 1, State: "OPEN", BaseRef: "main"}}, gh.RepoMergeConfig{}, nil)
 				m.On("Unstack", mock.Anything, "owner", "repo", 9).Return(200, []byte(`{"number":9}`), nil)
 			},
 			want: NativeDissolve, wantErr: "partially unstacked",
+		},
+		{
+			name:    "creates fresh stack when merged history sits in a closed one",
+			changes: withMerged(nativeChanges(1, 2, 3, 4), 1, 2),
+			setup: func(m *gh.MockGithubClient) {
+				closed := gh.NativeStack{Number: 9, Base: gh.NativeStackBase{Ref: "main"}, PullRequests: []gh.NativeStackPR{{Number: 1}, {Number: 2}}}
+				m.On("FindStacks", mock.Anything, "owner", "repo", 3).Return([]gh.NativeStack{closed}, nil)
+				m.On("FindStacks", mock.Anything, "owner", "repo", 4).Return([]gh.NativeStack{}, nil)
+				m.On("GetPRDetails", mock.Anything, "owner", "repo", []int{3, 4}).Return(map[int]gh.PRDetails{3: {Number: 3, State: "OPEN", BaseRef: "main"}, 4: {Number: 4, State: "OPEN", BaseRef: "branch-3"}}, gh.RepoMergeConfig{}, nil)
+				m.On("CreateStack", mock.Anything, "owner", "repo", []int{3, 4}).Return(nil)
+			},
+			want: NativeCreate,
+		},
+		{
+			name:    "open stack with merged bottom is current",
+			changes: withMerged(nativeChanges(1, 2, 3), 1),
+			setup: func(m *gh.MockGithubClient) {
+				remote := gh.NativeStack{Number: 9, Open: true, Base: gh.NativeStackBase{Ref: "main"}, PullRequests: []gh.NativeStackPR{{Number: 1}, {Number: 2}, {Number: 3}}}
+				m.On("FindStacks", mock.Anything, "owner", "repo", 2).Return([]gh.NativeStack{remote}, nil)
+				m.On("FindStacks", mock.Anything, "owner", "repo", 3).Return([]gh.NativeStack{remote}, nil)
+				m.On("GetPRDetails", mock.Anything, "owner", "repo", []int{1, 2, 3}).Return(map[int]gh.PRDetails{1: {Number: 1, State: "MERGED", Merged: true, BaseRef: "main"}, 2: {Number: 2, State: "OPEN", BaseRef: "main"}, 3: {Number: 3, State: "OPEN", BaseRef: "branch-2"}}, gh.RepoMergeConfig{}, nil)
+			},
+			want: NativeNoop,
+		},
+		{
+			name:    "last open PR of a merged stack stays put",
+			changes: withMerged(nativeChanges(1, 2), 1),
+			setup: func(m *gh.MockGithubClient) {
+				remote := gh.NativeStack{Number: 9, Open: true, Base: gh.NativeStackBase{Ref: "main"}, PullRequests: []gh.NativeStackPR{{Number: 1}, {Number: 2}}}
+				m.On("FindStacks", mock.Anything, "owner", "repo", 2).Return([]gh.NativeStack{remote}, nil)
+				m.On("GetPRDetails", mock.Anything, "owner", "repo", []int{1, 2}).Return(map[int]gh.PRDetails{1: {Number: 1, State: "MERGED", Merged: true, BaseRef: "main"}, 2: {Number: 2, State: "OPEN", BaseRef: "main"}}, gh.RepoMergeConfig{}, nil)
+			},
+			want: NativeNoop,
 		},
 	}
 	for _, tt := range tests {
@@ -131,12 +165,26 @@ func nativeChanges(numbers ...int) []*model.Change {
 	return changes
 }
 
+// withMerged marks the bottom PRs merged and retargets the first open one at
+// main, as a restack does.
+func withMerged(changes []*model.Change, numbers ...int) []*model.Change {
+	for _, change := range changes {
+		if slices.Contains(numbers, change.PR.PRNumber) {
+			change.PR.State = "merged"
+		}
+	}
+	bottom := changes[len(numbers)]
+	bottom.DesiredBase, bottom.PR.Base = "main", "main"
+	return changes
+}
+
 func newNativeContext(t *testing.T, changes []*model.Change) (*Client, *StackContext, *gh.MockGithubClient) {
 	github := &gh.MockGithubClient{}
 	client := NewClient(testutil.NewTestGitClient(t), github)
 	client.SetUsernameForTesting("test")
 	stackModel := &model.Stack{Name: "test-stack", Owner: "owner", RepoName: "repo", Base: "main", Branch: "test/stack-test-stack/TOP"}
 	require.NoError(t, client.SaveStack(stackModel))
-	ctx := &StackContext{StackName: "test-stack", Stack: stackModel, AllChanges: changes, ActiveChanges: changes, client: client, username: "test"}
+	active := slices.DeleteFunc(slices.Clone(changes), func(change *model.Change) bool { return change.PR.IsMerged() })
+	ctx := &StackContext{StackName: "test-stack", Stack: stackModel, AllChanges: changes, ActiveChanges: active, client: client, username: "test"}
 	return client, ctx, github
 }
