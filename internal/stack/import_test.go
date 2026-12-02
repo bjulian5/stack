@@ -23,11 +23,13 @@ func TestImportStackFromAnyMemberBranch(t *testing.T) {
 		lastUUID  = "2222222222222222"
 	)
 	tests := []struct {
-		name      string
-		branch    string
-		keepLocal bool
-		selected  int
+		name         string
+		branch       string
+		keepLocal    bool
+		selected     int
+		mergedBottom bool
 	}{
+		{name: "native stack keeps a merged bottom PR", branch: "test-user/stack-shared-work/" + firstUUID, selected: 41, mergedBottom: true},
 		{name: "first branch", branch: "test-user/stack-shared-work/" + firstUUID, selected: 41},
 		{name: "last remote branch", branch: "origin/test-user/stack-shared-work/" + lastUUID, selected: 42},
 		{name: "full remote ref", branch: "refs/remotes/origin/test-user/stack-shared-work/" + firstUUID, selected: 41},
@@ -78,9 +80,16 @@ func TestImportStackFromAnyMemberBranch(t *testing.T) {
 				selectedBranch = lastBranch
 			}
 			github.On("FindPRByHead", selectedBranch).Return(&gh.PR{Number: tt.selected}, nil).Once()
-			native := gh.NativeStack{Number: 7, Base: gh.NativeStackBase{Ref: "main"}, PullRequests: []gh.NativeStackPR{{Number: 41}, {Number: 42}}}
+			members := []gh.NativeStackPR{{Number: 41}, {Number: 42}}
+			numbers := []int{41, 42}
+			if tt.mergedBottom {
+				members = append([]gh.NativeStackPR{{Number: 40}}, members...)
+				numbers = append([]int{40}, numbers...)
+				details[40] = gh.PRDetails{Number: 40, State: "MERGED", Merged: true, HeadRef: "test-user/stack-shared-work/0000000000000000", BaseRef: "main"}
+			}
+			native := gh.NativeStack{Number: 7, Base: gh.NativeStackBase{Ref: "main"}, PullRequests: members}
 			github.On("FindStacks", mock.Anything, "repo-owner", "repo", tt.selected).Return([]gh.NativeStack{native}, nil).Once()
-			github.On("GetPRDetails", mock.Anything, "repo-owner", "repo", []int{41, 42}).Return(details, gh.RepoMergeConfig{}, nil).Once()
+			github.On("GetPRDetails", mock.Anything, "repo-owner", "repo", numbers).Return(details, gh.RepoMergeConfig{}, nil).Once()
 
 			ctx, err := client.ImportStack(t.Context(), ImportOptions{Branch: tt.branch})
 			require.NoError(t, err)

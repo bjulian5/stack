@@ -3,6 +3,7 @@ package stack
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -80,6 +81,15 @@ func (c *Client) ImportStack(ctx context.Context, opts ImportOptions) (*StackCon
 	details, _, err := c.gh.GetPRDetails(ctx, repoOwner, repoName, numbers)
 	if err != nil {
 		return nil, fmt.Errorf("read GitHub pull request structure: %w", err)
+	}
+	// GitHub keeps merged and closed PRs in a native stack; only the open
+	// members are left to import.
+	numbers = slices.DeleteFunc(numbers, func(number int) bool {
+		detail := details[number]
+		return detail.Merged || !strings.EqualFold(detail.State, "open")
+	})
+	if len(numbers) == 0 {
+		return nil, fmt.Errorf("PR #%d has no open pull requests left to import", selectedPR.Number)
 	}
 	if base == "" {
 		base = details[numbers[0]].BaseRef
