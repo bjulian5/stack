@@ -121,6 +121,28 @@ func TestReconcileNative(t *testing.T) {
 			},
 			want: NativeNoop,
 		},
+		{
+			name:    "imported stack ignores a merged PR it never knew",
+			changes: nativeChanges(2, 3),
+			setup: func(m *gh.MockGithubClient) {
+				remote := gh.NativeStack{Number: 9, Open: true, Base: gh.NativeStackBase{Ref: "main"}, PullRequests: []gh.NativeStackPR{{Number: 1}, {Number: 2}, {Number: 3}}}
+				m.On("FindStacks", mock.Anything, "owner", "repo", 2).Return([]gh.NativeStack{remote}, nil)
+				m.On("FindStacks", mock.Anything, "owner", "repo", 3).Return([]gh.NativeStack{remote}, nil)
+				m.On("GetPRDetails", mock.Anything, "owner", "repo", []int{1, 2, 3}).Return(map[int]gh.PRDetails{1: {Number: 1, State: "MERGED", Merged: true, BaseRef: "main"}, 2: {Number: 2, State: "OPEN", BaseRef: "main"}, 3: {Number: 3, State: "OPEN", BaseRef: "branch-1"}}, gh.RepoMergeConfig{}, nil)
+			},
+			want: NativeNoop,
+		},
+		{
+			name:    "rejects an open PR it never knew",
+			changes: nativeChanges(2, 3),
+			setup: func(m *gh.MockGithubClient) {
+				remote := gh.NativeStack{Number: 9, Open: true, Base: gh.NativeStackBase{Ref: "main"}, PullRequests: []gh.NativeStackPR{{Number: 1}, {Number: 2}, {Number: 3}}}
+				m.On("FindStacks", mock.Anything, "owner", "repo", 2).Return([]gh.NativeStack{remote}, nil)
+				m.On("FindStacks", mock.Anything, "owner", "repo", 3).Return([]gh.NativeStack{remote}, nil)
+				m.On("GetPRDetails", mock.Anything, "owner", "repo", []int{1, 2, 3}).Return(map[int]gh.PRDetails{1: {Number: 1, State: "OPEN", BaseRef: "main"}, 2: {Number: 2, State: "OPEN", BaseRef: "branch-1"}, 3: {Number: 3, State: "OPEN", BaseRef: "branch-2"}}, gh.RepoMergeConfig{}, nil)
+			},
+			wantErr: "unknown PR #1",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

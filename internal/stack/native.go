@@ -122,14 +122,6 @@ func (c *Client) ReconcileNative(ctx context.Context, stackCtx *StackContext, dr
 		native := native
 		remote = &native
 	}
-	if remote != nil {
-		for _, pr := range remote.PullRequests {
-			if !known[pr.Number] {
-				return NativePlan{}, fmt.Errorf("GitHub-native stack #%d contains unknown PR #%d; refusing to modify it", remote.Number, pr.Number)
-			}
-		}
-	}
-
 	needed := make(map[int]bool)
 	for _, pr := range desired {
 		needed[pr.Number] = true
@@ -151,6 +143,14 @@ func (c *Client) ReconcileNative(ctx context.Context, stackCtx *StackContext, dr
 	for _, number := range numbers {
 		if details[number].Number == 0 {
 			return NativePlan{}, fmt.Errorf("PR #%d is missing on GitHub", number)
+		}
+	}
+	if remote != nil {
+		// A merged member may predate this local stack, for example after an import.
+		for _, pr := range remote.PullRequests {
+			if !known[pr.Number] && !details[pr.Number].Merged {
+				return NativePlan{}, fmt.Errorf("GitHub-native stack #%d contains unknown PR #%d; refusing to modify it", remote.Number, pr.Number)
+			}
 		}
 	}
 	plan := classifyNative(desired, remote, details)
