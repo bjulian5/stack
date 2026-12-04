@@ -31,6 +31,9 @@ type NativePlan struct {
 	Action NativeAction
 	Stack  *gh.NativeStack
 	Append []int
+	// Below lists open PRs of another local stack that this one is built on.
+	// Submitting this stack merges them first.
+	Below []int
 }
 
 func classifyNative(desired []desiredNativePR, remote *gh.NativeStack, details map[int]gh.PRDetails) NativePlan {
@@ -145,15 +148,19 @@ func (c *Client) ReconcileNative(ctx context.Context, stackCtx *StackContext, dr
 			return NativePlan{}, fmt.Errorf("PR #%d is missing on GitHub", number)
 		}
 	}
+	var below []desiredNativePR
 	if remote != nil {
-		// A merged member may predate this local stack, for example after an import.
-		for _, pr := range remote.PullRequests {
-			if !known[pr.Number] && !details[pr.Number].Merged {
-				return NativePlan{}, fmt.Errorf("GitHub-native stack #%d contains unknown PR #%d; refusing to modify it", remote.Number, pr.Number)
-			}
+		var above []desiredNativePR
+		below, above, err = neighborStackPRs(remote, desired, known, details)
+		if err != nil {
+			return NativePlan{}, err
 		}
+		desired = slices.Concat(below, desired, above)
 	}
 	plan := classifyNative(desired, remote, details)
+	for _, pr := range below {
+		plan.Below = append(plan.Below, pr.Number)
+	}
 	if dryRun {
 		ui.Infof("GitHub-native stack: would %s", plan.Action)
 		return plan, nil
@@ -212,6 +219,44 @@ func (c *Client) ReconcileNative(ctx context.Context, stackCtx *StackContext, dr
 		}
 	}
 	return plan, nil
+}
+
+// neighborStackPRs returns the unknown open members of remote that belong to
+// another local stack sharing it: one this stack was built on (directly below
+// its bottom PR) or one built on this stack (directly above its top PR). Any
+// other unknown open member is refused. A merged member may predate this local
+// stack, for example after an import, and is ignored.
+func neighborStackPRs(remote *gh.NativeStack, desired []desiredNativePR, known map[int]bool, details map[int]gh.PRDetails) (below, above []desiredNativePR, err error) {
+	var open []desiredNativePR
+	first, last := -1, -1
+	for _, pr := range remote.PullRequests {
+		detail := details[pr.Number]
+		if detail.Merged {
+			continue
+		}
+		if known[pr.Number] {
+			if first < 0 {
+				first = len(open)
+			}
+			last = len(open)
+		}
+		open = append(open, desiredNativePR{Number: pr.Number, Base: detail.BaseRef})
+	}
+	bottom, top := desired[0], desired[len(desired)-1]
+	for i, pr := range open {
+		if known[pr.Number] {
+			continue
+		}
+		builtOn := first >= 0 && i < first && open[first].Number == bottom.Number && details[open[first-1].Number].HeadRef == bottom.Base
+		builtOnUs := first >= 0 && i > last && open[last].Number == top.Number && open[last+1].Base == details[top.Number].HeadRef
+		if !builtOn && !builtOnUs {
+			return nil, nil, fmt.Errorf("GitHub-native stack #%d contains unknown PR #%d; refusing to modify it", remote.Number, pr.Number)
+		}
+	}
+	if first < 0 {
+		return nil, nil, nil
+	}
+	return open[:first], open[last+1:], nil
 }
 
 func findChangeByPR(stackCtx *StackContext, number int) *model.Change {

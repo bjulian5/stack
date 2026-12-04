@@ -132,6 +132,9 @@ func (c *Command) Run(ctx context.Context) error {
 	}
 
 	ui.Info("Stack submission order:")
+	for _, number := range plan.Below {
+		ui.Printf("  PR #%d  (from the stack this one is built on)\n", number)
+	}
 	for _, change := range changes {
 		ui.Printf("  PR #%d  %s\n", change.PR.PRNumber, change.Title)
 	}

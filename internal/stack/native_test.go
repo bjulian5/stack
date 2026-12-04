@@ -49,11 +49,12 @@ func TestClassifyNative(t *testing.T) {
 
 func TestReconcileNative(t *testing.T) {
 	tests := []struct {
-		name    string
-		changes []*model.Change
-		setup   func(*gh.MockGithubClient)
-		want    NativeAction
-		wantErr string
+		name      string
+		changes   []*model.Change
+		setup     func(*gh.MockGithubClient)
+		want      NativeAction
+		wantBelow []int
+		wantErr   string
 	}{
 		{
 			name:    "registers unchanged local stack",
@@ -143,6 +144,38 @@ func TestReconcileNative(t *testing.T) {
 			},
 			wantErr: "unknown PR #1",
 		},
+		{
+			name:    "accepts the stack it was built on below it",
+			changes: builtOn(nativeChanges(2, 3), "branch-1"),
+			setup: func(m *gh.MockGithubClient) {
+				remote := gh.NativeStack{Number: 9, Open: true, Base: gh.NativeStackBase{Ref: "main"}, PullRequests: []gh.NativeStackPR{{Number: 1}, {Number: 2}, {Number: 3}}}
+				m.On("FindStacks", mock.Anything, "owner", "repo", 2).Return([]gh.NativeStack{remote}, nil)
+				m.On("FindStacks", mock.Anything, "owner", "repo", 3).Return([]gh.NativeStack{remote}, nil)
+				m.On("GetPRDetails", mock.Anything, "owner", "repo", []int{1, 2, 3}).Return(map[int]gh.PRDetails{1: {Number: 1, State: "OPEN", HeadRef: "branch-1", BaseRef: "main"}, 2: {Number: 2, State: "OPEN", HeadRef: "head-2", BaseRef: "branch-1"}, 3: {Number: 3, State: "OPEN", BaseRef: "branch-1"}}, gh.RepoMergeConfig{}, nil)
+			},
+			want: NativeNoop, wantBelow: []int{1},
+		},
+		{
+			name:    "accepts a stack built on it above it",
+			changes: nativeChanges(1),
+			setup: func(m *gh.MockGithubClient) {
+				remote := gh.NativeStack{Number: 9, Open: true, Base: gh.NativeStackBase{Ref: "main"}, PullRequests: []gh.NativeStackPR{{Number: 1}, {Number: 2}}}
+				m.On("FindStacks", mock.Anything, "owner", "repo", 1).Return([]gh.NativeStack{remote}, nil)
+				m.On("GetPRDetails", mock.Anything, "owner", "repo", []int{1, 2}).Return(map[int]gh.PRDetails{1: {Number: 1, State: "OPEN", HeadRef: "head-1", BaseRef: "main"}, 2: {Number: 2, State: "OPEN", BaseRef: "head-1"}}, gh.RepoMergeConfig{}, nil)
+			},
+			want: NativeNoop,
+		},
+		{
+			name:    "rejects a stack built on a PR below its top",
+			changes: nativeChanges(1, 2),
+			setup: func(m *gh.MockGithubClient) {
+				remote := gh.NativeStack{Number: 9, Open: true, Base: gh.NativeStackBase{Ref: "main"}, PullRequests: []gh.NativeStackPR{{Number: 1}, {Number: 3}}}
+				m.On("FindStacks", mock.Anything, "owner", "repo", 1).Return([]gh.NativeStack{remote}, nil)
+				m.On("FindStacks", mock.Anything, "owner", "repo", 2).Return([]gh.NativeStack{}, nil)
+				m.On("GetPRDetails", mock.Anything, "owner", "repo", []int{1, 2, 3}).Return(map[int]gh.PRDetails{1: {Number: 1, State: "OPEN", HeadRef: "head-1", BaseRef: "main"}, 2: {Number: 2, State: "OPEN", HeadRef: "head-2", BaseRef: "branch-1"}, 3: {Number: 3, State: "OPEN", BaseRef: "head-1"}}, gh.RepoMergeConfig{}, nil)
+			},
+			wantErr: "unknown PR #3",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -150,6 +183,7 @@ func TestReconcileNative(t *testing.T) {
 			tt.setup(github)
 			plan, err := client.ReconcileNative(t.Context(), ctx, false)
 			assert.Equal(t, tt.want, plan.Action)
+			assert.Equal(t, tt.wantBelow, plan.Below)
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)
 			} else {
@@ -197,6 +231,12 @@ func withMerged(changes []*model.Change, numbers ...int) []*model.Change {
 	}
 	bottom := changes[len(numbers)]
 	bottom.DesiredBase, bottom.PR.Base = "main", "main"
+	return changes
+}
+
+// builtOn bases the bottom change on another local stack's branch.
+func builtOn(changes []*model.Change, branch string) []*model.Change {
+	changes[0].DesiredBase, changes[0].PR.Base = branch, branch
 	return changes
 }
 
